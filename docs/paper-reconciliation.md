@@ -21,7 +21,6 @@ causes the command to fail. The Rust process reads one bounded local file and
 exits; this is not a streaming transport or live execution path.
 
 This does not yet qualify the whole RM-1866 contract: input provenance and
-decision-to-fill joins need stronger validation, the pinned Julia revision
-predates the sequence-aware embargo fix, and full cross-language wire/error
-coverage remains to be completed. The synthetic experiment is not
+decision-to-fill joins need stronger validation, and full cross-language
+wire/error coverage remains to be completed. The synthetic experiment is not
 evidence of market performance.

@@ -113,7 +113,8 @@ function run_comparison(output_dir; data_path=nothing)
     snapshots = replay!(OrderBookState(session.venue, session.instrument), session)
     frame = microstructure_features(snapshots)
     split = first(walk_forward_splits(length(frame); train_size=240, validation_size=100,
-        test_size=120, embargo=4, max_horizon=4))
+        test_size=120, embargo=4, max_horizon=4,
+        row_sequences=[row.sequence for row in frame]))
     ranges = (train=split.train, validation=split.validation, test=split.test)
     frames = Dict(k => FeatureFrame(collect(frame[r])) for (k,r) in pairs(ranges))
     # Label each range in isolation, so trailing anchors cannot reach the next split.
