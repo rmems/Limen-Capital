@@ -43,12 +43,8 @@ pub struct EconomicState {
 
 /// Applies a complete offline batch to a fresh book. Nothing is published on error.
 pub fn reconcile(batch: &PaperBatch) -> Result<LedgerSnapshot, String> {
-    if batch.schema_version != 1 {
-        return Err("unsupported paper schema".into());
-    }
-    if batch.initial_cash_subunits < 0 {
-        return Err("negative initial cash".into());
-    }
+    validate_batch(batch)?;
+    validate_fills(batch)?;
     let mut ledger = Ledger::new(
         &batch.instrument,
         Scale {
@@ -58,7 +54,6 @@ pub fn reconcile(batch: &PaperBatch) -> Result<LedgerSnapshot, String> {
         batch.initial_cash_subunits,
     )
     .map_err(|e| e.to_string())?;
-    validate_fills(batch)?;
     for f in &batch.fills {
         ledger
             .apply_fill(AcceptedFill {
@@ -89,6 +84,16 @@ pub fn reconcile(batch: &PaperBatch) -> Result<LedgerSnapshot, String> {
         ));
     }
     Ok(s)
+}
+
+fn validate_batch(batch: &PaperBatch) -> Result<(), String> {
+    if batch.schema_version != 1 {
+        return Err("unsupported paper schema".into());
+    }
+    if batch.initial_cash_subunits < 0 {
+        return Err("negative initial cash".into());
+    }
+    Ok(())
 }
 
 fn validate_fills(batch: &PaperBatch) -> Result<(), String> {
@@ -179,6 +184,19 @@ mod tests {
     fn accepts_shared_observations_but_rejects_zero_and_regression() {
         let mut b = batch();
         b.fills[0].info_sequence = 2;
+        assert!(reconcile(&b).is_ok());
+        let second = &mut b.fills[1];
+        second.order_id = "o1".into();
+        second.decision_id = "d1".into();
+        second.decision_ts_ns = 10;
+        second.side = Side::Buy;
+        b.expected = EconomicState {
+            cash_subunits: 558,
+            inventory_lots: 4,
+            total_cost_subunits: 442,
+            realized_pnl_subunits: 0,
+            fees_subunits: 2,
+        };
         assert!(reconcile(&b).is_ok());
         b.fills[1].info_sequence = 1;
         assert!(reconcile(&b).unwrap_err().contains("info_sequence"));
