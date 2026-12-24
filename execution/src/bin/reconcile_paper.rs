@@ -1,0 +1,36 @@
+use limen_execution::paper_reconcile::{reconcile, PaperBatch};
+use std::{env, fs::File, io::Read, process};
+
+// The bundled static ZeroMQ library uses Windows security descriptor APIs.
+#[cfg(windows)]
+#[link(name = "advapi32")]
+unsafe extern "system" {}
+
+fn run() -> Result<(), String> {
+    let path = env::args()
+        .nth(1)
+        .ok_or("usage: reconcile_paper <batch.json>")?;
+    const MAX_BYTES: u64 = 8 * 1024 * 1024;
+    let mut data = Vec::new();
+    File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() as u64 > MAX_BYTES {
+        return Err("batch exceeds 8 MiB".into());
+    }
+    let batch: PaperBatch = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+    let snapshot = reconcile(&batch)?;
+    println!(
+        "{}",
+        serde_json::to_string(&snapshot).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("paper reconciliation failed: {e}");
+        process::exit(1);
+    }
+}
