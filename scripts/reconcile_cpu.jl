@@ -1,15 +1,22 @@
-using LimenCapital
+using LimenCapital, JSON3
 
 length(ARGS) == 1 || error("usage: julia --project=. scripts/reconcile_cpu.jl NEW_OUTPUT_DIR")
 root = dirname(@__DIR__)
 output = abspath(ARGS[1])
 summary = run_comparison(output)
-all(o -> o.status == "ok", summary.outcomes) || error("comparison failed; inspect summary.json")
+failed = ["$(o.candidate)-s$(o.seed): $(o.error)" for o in summary.outcomes if o.status == "failed"]
+isempty(failed) || error("comparison failed (see $(joinpath(output, "summary.json"))):\n" * join(failed, "\n"))
+matches = filter(o -> o.candidate == "ImbalanceRule" && o.seed == 11, summary.outcomes)
+length(matches) == 1 || error("expected one ImbalanceRule-s11 outcome, found $(length(matches))")
+only(matches).paper["fills"] > 0 || error("ImbalanceRule-s11 produced no fills to reconcile")
 dir = joinpath(output, "ImbalanceRule-s11")
-only(o for o in summary.outcomes if o.candidate == "ImbalanceRule" && o.seed == 11).paper["fills"] > 0 ||
-    error("fixture produced no fills to reconcile")
 input = joinpath(dir, "ledger-input.json")
 execution = joinpath(root, "execution")
 snapshot = read(`cargo run --quiet --locked --manifest-path $(joinpath(execution, "Cargo.toml")) --bin reconcile_paper -- $input`, String)
-write(joinpath(dir, "rust-ledger.json"), snapshot)
+result_path = joinpath(dir, "rust-ledger.json")
+write(result_path, snapshot)
+index_path = joinpath(output, "artifact_hashes.json")
+index = JSON3.read(read(index_path), Dict{String,String})
+index[relpath(result_path, output)] = LimenCapital.filehash(result_path)
+LimenCapital.writejson(index_path, index)
 println("Reconciled synthetic paper run: ", dir)

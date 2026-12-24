@@ -1,5 +1,5 @@
 //! Offline reconciliation of simulated fills against the integer ledger.
-use metabolic_ledger::{AcceptedFill, Ledger, Scale, Side};
+use metabolic_ledger::{ledger::LedgerSnapshot, AcceptedFill, Ledger, Scale, Side};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -42,7 +42,7 @@ pub struct EconomicState {
 }
 
 /// Applies a complete offline batch to a fresh book. Nothing is published on error.
-pub fn reconcile(batch: &PaperBatch) -> Result<serde_json::Value, String> {
+pub fn reconcile(batch: &PaperBatch) -> Result<LedgerSnapshot, String> {
     if batch.schema_version != 1 {
         return Err("unsupported paper schema".into());
     }
@@ -58,25 +58,8 @@ pub fn reconcile(batch: &PaperBatch) -> Result<serde_json::Value, String> {
         batch.initial_cash_subunits,
     )
     .map_err(|e| e.to_string())?;
-    let mut ids = HashSet::new();
-    let mut last_time = 0;
-    let mut last_sequence = 0;
+    validate_fills(batch)?;
     for f in &batch.fills {
-        if f.fill_id.is_empty()
-            || f.order_id.is_empty()
-            || f.decision_id.is_empty()
-            || !ids.insert(&f.fill_id)
-        {
-            return Err("empty or duplicate identity".into());
-        }
-        if f.instrument != batch.instrument
-            || f.event_time_ns < f.decision_ts_ns
-            || f.event_time_ns < last_time
-            || f.info_sequence < last_sequence
-            || f.info_sequence == 0
-        {
-            return Err("invalid instrument, time, or sequence".into());
-        }
         ledger
             .apply_fill(AcceptedFill {
                 fill_id: f.fill_id.clone(),
@@ -90,8 +73,6 @@ pub fn reconcile(batch: &PaperBatch) -> Result<serde_json::Value, String> {
                 event_time_ns: f.event_time_ns,
             })
             .map_err(|e| e.to_string())?;
-        last_time = f.event_time_ns;
-        last_sequence = f.info_sequence;
     }
     let s = ledger.snapshot(None).map_err(|e| e.to_string())?;
     let actual = EconomicState {
@@ -107,7 +88,38 @@ pub fn reconcile(batch: &PaperBatch) -> Result<serde_json::Value, String> {
             batch.expected, actual
         ));
     }
-    serde_json::to_value(s).map_err(|e| e.to_string())
+    Ok(s)
+}
+
+fn validate_fills(batch: &PaperBatch) -> Result<(), String> {
+    let mut ids = HashSet::new();
+    let mut last_time = 0;
+    let mut last_sequence = 1;
+    for fill in &batch.fills {
+        if [&fill.fill_id, &fill.order_id, &fill.decision_id]
+            .iter()
+            .any(|id| id.is_empty())
+            || !ids.insert(&fill.fill_id)
+        {
+            return Err(format!(
+                "empty or duplicate identity on fill {:?}",
+                fill.fill_id
+            ));
+        }
+        if fill.instrument != batch.instrument {
+            return Err(format!("instrument mismatch on fill {:?}", fill.fill_id));
+        }
+        if fill.event_time_ns < fill.decision_ts_ns.max(last_time) {
+            return Err(format!("invalid event time on fill {:?}", fill.fill_id));
+        }
+        // A decision can fill in several pieces with the same observation sequence.
+        if fill.info_sequence < last_sequence {
+            return Err(format!("invalid info_sequence on fill {:?}", fill.fill_id));
+        }
+        last_time = fill.event_time_ns;
+        last_sequence = fill.info_sequence;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -160,8 +172,18 @@ mod tests {
     #[test]
     fn reconciles_and_preserves_audit_identity() {
         let s = reconcile(&batch()).unwrap();
-        assert_eq!(s["audit"][0]["fill_id"], "f1");
-        assert_eq!(s["audit"][0]["decision_id"], "d1");
+        assert_eq!(s.audit[0].fill_id.as_deref(), Some("f1"));
+        assert_eq!(s.audit[0].decision_id.as_deref(), Some("d1"));
+    }
+    #[test]
+    fn accepts_shared_observations_but_rejects_zero_and_regression() {
+        let mut b = batch();
+        b.fills[0].info_sequence = 2;
+        assert!(reconcile(&b).is_ok());
+        b.fills[1].info_sequence = 1;
+        assert!(reconcile(&b).unwrap_err().contains("info_sequence"));
+        b.fills[0].info_sequence = 0;
+        assert!(reconcile(&b).unwrap_err().contains("info_sequence"));
     }
     #[test]
     fn rejects_bad_batches() {
@@ -180,8 +202,15 @@ mod tests {
         let mut b = batch();
         b.expected.cash_subunits += 1;
         assert!(reconcile(&b).is_err());
-        assert!(
-            serde_json::from_str::<PaperBatch>("{\"schema_version\":1,\"unknown\":2}").is_err()
-        );
+    }
+    #[test]
+    fn rejects_unknown_fields_in_valid_batch() {
+        let mut value = serde_json::to_value(batch()).unwrap();
+        assert!(serde_json::from_value::<PaperBatch>(value.clone()).is_ok());
+        value["unknown"] = 2.into();
+        assert!(serde_json::from_value::<PaperBatch>(value)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown field"));
     }
 }

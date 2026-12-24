@@ -7,15 +7,23 @@ pinned `metabolic-ledger` integer ledger and compares its terminal cash,
 inventory, cost basis, realized PnL and fees with the Julia reference. Julia is
 the sole sizing and fill authority; no live account or market feed is used.
 
-After `julia --project=. -e 'using Pkg; Pkg.instantiate()'`, run:
+From the repository root, use Julia 1.12 or 1.13 and the Rust toolchain pinned
+in `execution/rust-toolchain.toml`. If upgrading an existing checkout, move
+aside its generated root `Manifest.toml` (or version-specific
+`Manifest-v1.12.toml` / `Manifest-v1.13.toml` if present) before instantiating
+so Julia resolves the DendriteTrader revision declared in `Project.toml`.
 
 ```sh
+julia --project=. -e 'using Pkg; Pkg.instantiate()'
 julia --project=. scripts/reconcile_cpu.jl runs/paper-reconciliation
 ```
 
 The output directory must not already exist. `ledger-input.json` contains the
 single-instrument long/flat batch and `rust-ledger.json` the reconciled ledger
-snapshot and audit. The existing campaign also writes decisions, fills,
+snapshot and audit. Both files are indexed in the root `artifact_hashes.json`.
+Fill IDs are unique. Observation sequences are positive and nondecreasing
+in this batch, and multiple fills can share an observation sequence.
+The existing campaign also writes decisions, fills,
 assumptions, manifests and dependency metadata. An invalid batch or mismatch
 causes the command to fail. The Rust process reads one bounded local file and
 exits; this is not a streaming transport or live execution path.

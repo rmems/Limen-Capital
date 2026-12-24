@@ -21,7 +21,7 @@ automatically a qualified real-market dataset.
 ## Ownership and qualification
 
 The root project pins DendriteTrader to
-`16231a4e3898632418b6d2a764551c997f552d69` and LiquidCortex to
+`f2f460e57c8e0ef4cdd990a78f5ded0b02a524d5` and LiquidCortex to
 `2637b921ca3890086053e09f24636660a453cd34`. These are separate from the older
 `brain/Project.toml` GPU-helm pins, which are unchanged. No sibling clones or path
 dependencies are used. LiquidCortex's instance-owned `ReferenceLSM(gpu=false)` is
