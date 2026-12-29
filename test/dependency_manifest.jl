@@ -24,15 +24,26 @@ include("../src/dependency_manifest.jl")
                 end
                 output = mkdir(joinpath(dir, "output"))
                 if isempty(names)
-                    @test_throws "No resolved manifest" copy_dependency_manifest(output)
+                    @test_throws "No resolved manifest" copy_dependency_manifest(output, project)
                     @test isempty(readdir(output))
                 else
                     selected = versioned in names ? versioned : generic
-                    snapshot = copy_dependency_manifest(output)
+                    snapshot = copy_dependency_manifest(output, project)
                     @test snapshot == joinpath(output, "dependencies.toml")
                     @test read(snapshot) == read(joinpath(dir, selected))
                 end
             end
+        end
+        mktempdir() do dir
+            project = joinpath(dir, "Project.toml")
+            write(project, "[deps]\n")
+            Base.set_active_project(project)
+            target = joinpath(mkdir(joinpath(dir, "locks")), "cpu.toml")
+            write(target, "manifest_format = \"2.0\"\n")
+            symlink(joinpath("locks", "cpu.toml"), joinpath(dir, generic))
+            snapshot = copy_dependency_manifest(mkdir(joinpath(dir, "output")), project)
+            @test !islink(snapshot)
+            @test read(snapshot) == read(target)
         end
     finally
         Base.set_active_project(previous)

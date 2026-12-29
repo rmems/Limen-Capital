@@ -103,7 +103,6 @@ const CANDIDATES = ("StationaryModel", "ImbalanceRule", "RidgeClassifier",
 """Frozen, zero-search CPU comparison. All outcomes (including failures) are retained."""
 function run_comparison(output_dir; data_path=nothing)
     ispath(output_dir) && throw(ArgumentError("output directory must be new"))
-    mkpath(output_dir)
     dependency_manifest = copy_dependency_manifest(output_dir)
     qualification = qualify_backend()
     input_path = joinpath(output_dir, "events.jsonl")
