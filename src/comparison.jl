@@ -1,3 +1,5 @@
+include("dependency_manifest.jl")
+
 const CAMPAIGN_SEEDS = (11, 22, 33)
 const CAMPAIGN_HORIZON = 4
 const POLICY_THRESHOLD = 0.6
@@ -102,6 +104,7 @@ const CANDIDATES = ("StationaryModel", "ImbalanceRule", "RidgeClassifier",
 function run_comparison(output_dir; data_path=nothing)
     ispath(output_dir) && throw(ArgumentError("output directory must be new"))
     mkpath(output_dir)
+    dependency_manifest = copy_dependency_manifest(output_dir)
     qualification = qualify_backend()
     input_path = joinpath(output_dir, "events.jsonl")
     if data_path === nothing
@@ -164,10 +167,7 @@ function run_comparison(output_dir; data_path=nothing)
     manifest["code_revision"] = readchomp(`git -C $root rev-parse HEAD`)
     manifest["source_sha256"] = Dict(p=>filehash(joinpath(root,p)) for p in
         ("Project.toml", "src/LimenCapital.jl", "src/forecast_adapter.jl",
-         "src/comparison.jl", "brain/reservoir.jl"))
-    dependency_manifest = joinpath(root, "Manifest.toml")
-    isfile(dependency_manifest) || error("instantiate first to record resolved dependencies")
-    cp(dependency_manifest, joinpath(output_dir, "dependencies.toml"))
+         "src/comparison.jl", "src/dependency_manifest.jl", "brain/reservoir.jl"))
     manifest["dependencies_sha256"] = filehash(dependency_manifest)
     writejson(joinpath(output_dir, "manifest.json"), manifest)
     outcomes = Any[]

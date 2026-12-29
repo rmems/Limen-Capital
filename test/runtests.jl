@@ -1,6 +1,8 @@
 using Test, LimenCapital, DendriteTrader, JSON3, Random
 const LC = LimenCapital
 
+include("dependency_manifest.jl")
+
 function tiny_frame(start=1, n=24)
     FeatureFrame([FeatureRow(i*1000, i, 2, 100+i%3, 100.1+i%3,
         (-1)^i * 0.5, i%4-2) for i in start:start+n-1])
