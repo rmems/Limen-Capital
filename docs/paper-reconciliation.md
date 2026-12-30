@@ -13,12 +13,15 @@ in `execution/rust-toolchain.toml`. On Ubuntu, the native build also needs
 `libssl-dev` for OpenSSL.
 
 Start Julia with the intended project active before loading `LimenCapital`.
-Changing projects keeps imported modules in memory. If the active project
-differs from the one at package initialization, the comparison stops before
-creating output. Restart Julia with the intended `--project` to retry.
+The comparison checks that this project supplied the package and its imported
+comparison dependencies. It stops before creating output if the active
+project, manifest path, or manifest contents differ from those at package
+initialization. After changing dependencies, restart Julia with the intended
+`--project`.
 
-Julia checks the following root files in order, where `X.Y` is the running
-Julia major and minor version (for example, `1.13`).
+Julia first checks for a workspace manifest, then an existing manifest named
+by the `manifest` key in `Project.toml`. It then checks the following root
+files in order, where `X.Y` is the running Julia major and minor version.
 
 1. `JuliaManifest-vX.Y.toml`
 2. `Manifest-vX.Y.toml`
@@ -27,10 +30,11 @@ Julia major and minor version (for example, `1.13`).
 
 The comparison copies the selected file's contents into `dependencies.toml`,
 following symlinks, and records the copy's SHA-256 in `manifest.json`.
-When refreshing an older checkout, inspect all four names and move every
-existing generated manifest in this list to a fresh backup directory outside
-the checkout before instantiating. Preserve any local edits and symlink targets
-and leave other Julia versions alone.
+When refreshing an older checkout, check for a shared workspace manifest and
+coordinate any refresh with the workspace's other projects. Back up generated
+manifests under all four names and any explicit manifest in a fresh directory
+outside the checkout before instantiating. Preserve local edits and symlink
+targets, and leave other Julia versions alone.
 After instantiating, verify the DendriteTrader revision against `Project.toml`
 and review the backups for local changes to reapply before running the fixture.
 
