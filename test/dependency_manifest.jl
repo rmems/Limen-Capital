@@ -109,9 +109,69 @@ end
         try
             loaded = Base.require(Main, :ManifestProbe)
             @test dirname(pathof(loaded)) == probe
-            @test !supplied_by_project(project, loaded)
+            @test !supplied_by_project(project, loaded, (loaded,))
         finally
             popfirst!(LOAD_PATH)
+            Base.set_active_project(previous)
+        end
+    end
+end
+
+function write_probe_package(root, name, uuid, body; deps="")
+    src = mkpath(joinpath(root, "src"))
+    write(joinpath(root, "Project.toml"), "name = \"$name\"\nuuid = \"$uuid\"\n[deps]\n$deps")
+    write(joinpath(src, "$name.jl"), "module $name\n$body\nend\n")
+end
+
+@testset "Manifest transitive package source" begin
+    previous = Base.active_project(false)
+    mktempdir() do dir
+        root_uuid = "d2200cf5-da6f-4193-9740-68b03e57f17b"
+        direct_uuid = "05ebe99e-e55d-4bd4-a154-2feceb946cbf"
+        leaf_uuid = "e1839c41-09e0-4c60-8187-047e678c0170"
+        write_probe_package(joinpath(dir, "Root"), "GraphRoot", root_uuid, "import GraphDirect";
+            deps="GraphDirect = \"$direct_uuid\"\n")
+        write_probe_package(joinpath(dir, "Direct"), "GraphDirect", direct_uuid, "import GraphLeaf";
+            deps="GraphLeaf = \"$leaf_uuid\"\n")
+        for (env, marker) in (("active", 1), ("previous", 2))
+            env_dir = mkdir(joinpath(dir, env))
+            write_probe_package(joinpath(env_dir, "Leaf"), "GraphLeaf", leaf_uuid, "const MARKER = $marker")
+            write(joinpath(env_dir, "Project.toml"), """
+                [deps]
+                GraphRoot = "$root_uuid"
+                GraphDirect = "$direct_uuid"
+                """)
+            write(joinpath(env_dir, "Manifest.toml"), """
+                manifest_format = "2.0"
+                [[deps.GraphRoot]]
+                uuid = "$root_uuid"
+                path = "../Root"
+                deps = ["GraphDirect"]
+                [[deps.GraphDirect]]
+                uuid = "$direct_uuid"
+                path = "../Direct"
+                deps = ["GraphLeaf"]
+                [[deps.GraphLeaf]]
+                uuid = "$leaf_uuid"
+                path = "Leaf"
+                """)
+        end
+        active = joinpath(dir, "active", "Project.toml")
+        try
+            Base.set_active_project(joinpath(dir, "previous", "Project.toml"))
+            direct = Base.require(Main, :GraphDirect)
+            Base.set_active_project(active)
+            root = Base.require(Main, :GraphRoot)
+            Base.invokelatest() do
+                @test root.GraphDirect === direct
+                @test direct.GraphLeaf.MARKER == 2
+                @test supplied_by_project(active, root, (direct,))
+                loaded = (root, direct, direct.GraphLeaf)
+                @test !supplied_by_project(active, root, loaded)
+                Base.set_active_project(joinpath(dir, "previous", "Project.toml"))
+                @test supplied_by_project(Base.active_project(), root, loaded)
+            end
+        finally
             Base.set_active_project(previous)
         end
     end

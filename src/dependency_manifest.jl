@@ -3,15 +3,21 @@ struct DependencyManifest
     digest::Vector{UInt8}
 end
 
-function supplied_by_project(project, package, dependencies=())
-    # Julia resolves package identity and source along LOAD_PATH. Check both
-    # against the active project and verify the imported dependency sources.
+function supplied_by_project(project, package, loaded_packages=Base.loaded_modules_array())
+    # Check which environment supplied the package and verify the modules
+    # already in memory, including dependencies loaded through other packages.
     lock(Base.require_lock) do
         id = Base.PkgId(package)
         Base.identify_package_env(id.name) == (id, project) || return false
         Base.locate_package_env(id, project) == (pathof(package), project) || return false
-        return all(dependencies) do dep
-            Base.manifest_uuid_path(project, Base.PkgId(dep)) == pathof(dep)
+        return all(loaded_packages) do dep
+            dep_id = Base.PkgId(dep)
+            (dep === package || dep_id.uuid === nothing) && return true
+            source = Base.manifest_uuid_path(project, dep_id)
+            if source === nothing && Base.is_stdlib(dep_id)
+                source = Base.manifest_uuid_path(Sys.STDLIB, dep_id)
+            end
+            return source isa String && source == pathof(dep)
         end
     end
 end
@@ -32,7 +38,7 @@ function copy_dependency_manifest(output_dir, loaded_project=_loaded_project[],
     source = Base.project_file_manifest_path(project)
     source === nothing && error("No resolved manifest for $project. Instantiate the project first. $restart")
     loaded_manifest === nothing &&
-        error("Cannot verify that the active project's manifest supplied LimenCapital at load time. $restart")
+        error("Cannot verify loaded package sources against the active Julia manifest. $restart")
     source == loaded_manifest.path || error("The selected Julia manifest path changed after loading LimenCapital. $restart")
     bytes = read(source)
     sha256(bytes) == loaded_manifest.digest ||
