@@ -18,8 +18,8 @@ const _loaded_manifest = Ref{Union{Nothing,DependencyManifest}}(nothing)
 function __init__()
     project = Base.active_project()
     _loaded_project[] = project
-    if project !== nothing && supplied_by_project(project, LimenCapital)
-        _loaded_manifest[] = selected_dependency_manifest(project)
+    if project !== nothing
+        _loaded_manifest[] = selected_dependency_manifest(project; package=LimenCapital)
     end
 end
 

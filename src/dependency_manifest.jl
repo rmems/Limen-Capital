@@ -3,53 +3,76 @@ struct DependencyManifest
     digest::Vector{UInt8}
 end
 
-function supplied_by_project(project, package)
-    # Check which environment supplied the package and verify the modules
-    # already in memory, including dependencies loaded through other packages.
+function loaded_from_project(project, package)
     lock(Base.require_lock) do
         id = Base.PkgId(package)
         Base.identify_package_env(id.name) == (id, project) || return false
-        Base.locate_package_env(id, project) == (pathof(package), project) || return false
-        manifest = Base.project_file_manifest_path(project)
-        manifest === nothing && return false
-        return comparison_sources_match(project, package, Base.get_deps(Base.parsed_toml(manifest)))
+        return Base.locate_package_env(id, project) == (pathof(package), project)
     end
 end
 
-function dependency_spec(entries, id, package)
+function manifest_entry(entries, id)
     for entry in get(entries, id.name, [])
         get(entry, "uuid", nothing) == string(id.uuid) && return entry
     end
-    # The project itself and bundled stdlibs can be absent from its manifest.
-    return Base.parsed_toml(Base.locate_project_file(pkgdir(package)))
+    return nothing
 end
 
 dependency_names(deps::AbstractDict) = keys(deps)
 dependency_names(deps::AbstractVector) = deps
 
-function enqueue_dependencies!(pending, project, id, names)
-    for name in names
-        dependency = Base.manifest_deps_get(project, id, name)
-        if dependency === nothing && Base.is_stdlib(id)
-            dependency = Base.manifest_deps_get(Sys.STDLIB, id, name)
+function manifest_dependency(entries, spec, name)
+    for field in ("deps", "weakdeps")
+        stanza = get(spec, field, nothing)
+        if stanza isa AbstractDict && haskey(stanza, name)
+            return Base.PkgId(Base.UUID(stanza[name]), name)
         end
-        (dependency === nothing || dependency.uuid === nothing) && return false
+        (stanza isa AbstractVector && name in stanza) || continue
+        candidates = get(entries, name, [])
+        length(candidates) == 1 || return nothing
+        return Base.PkgId(Base.UUID(only(candidates)["uuid"]), name)
+    end
+    return nothing
+end
+
+function loaded_edge_matches(package, dependency)
+    name = Symbol(dependency.name)
+    if isdefined(package, name)
+        bound = Base.invokelatest(getglobal, package, name)
+        if bound isa Module && nameof(bound) === name
+            # Some packages use a bundled Base module on newer Julia versions
+            # and declare an external package as a fallback on older versions.
+            Base.moduleroot(bound) === Base && return true
+            return Base.PkgId(bound) == dependency
+        end
+    end
+    # Selective imports may have no module binding. An already loaded package
+    # with the same name and a different UUID leaves the edge ambiguous.
+    return !any(id -> id.name == dependency.name && id != dependency, keys(Base.loaded_modules))
+end
+
+function enqueue_dependencies!(pending, entries, spec, package, names)
+    for name in names
+        dependency = manifest_dependency(entries, spec, name)
+        dependency === nothing && return false
+        loaded_edge_matches(package, dependency) || return false
         loaded = Base.maybe_root_module(dependency)
         loaded === nothing || push!(pending, loaded)
     end
     return true
 end
 
-function manifest_source_matches(project, package)
+function manifest_source_matches(manifest, package, entry)
     id = Base.PkgId(package)
-    source = Base.manifest_uuid_path(project, id)
-    if source === nothing && Base.is_stdlib(id)
-        source = Base.manifest_uuid_path(Sys.STDLIB, id)
+    source = if entry !== nothing
+        Base.explicit_manifest_entry_path(manifest, id, entry)
+    elseif Base.is_stdlib(id)
+        Base.manifest_uuid_path(Sys.STDLIB, id)
     end
     return source isa String && source == pathof(package)
 end
 
-function comparison_sources_match(project, root, entries)
+function comparison_sources_match(manifest, root, entries)
     pending = Module[root]
     seen = Set{Base.PkgId}()
     while !isempty(pending)
@@ -57,25 +80,48 @@ function comparison_sources_match(project, root, entries)
         id = Base.PkgId(package)
         id in seen && continue
         push!(seen, id)
-        (package === root || manifest_source_matches(project, package)) || return false
-        spec = dependency_spec(entries, id, package)
+        entry = manifest_entry(entries, id)
+        if package !== root || entry !== nothing
+            manifest_source_matches(manifest, package, entry) || return false
+        end
+        # The project itself and bundled stdlibs can be absent from its manifest.
+        spec = if entry === nothing
+            project_file = Base.locate_project_file(pkgdir(package))
+            project_file === nothing && return false
+            Base.parsed_toml(project_file)
+        else
+            entry
+        end
         names = dependency_names(get(spec, "deps", String[]))
-        enqueue_dependencies!(pending, project, id, names) || return false
+        enqueue_dependencies!(pending, entries, spec, package, names) || return false
         for (name, triggers) in get(spec, "extensions", Dict())
             extension = Base.get_extension(package, Symbol(name))
             extension === nothing && continue
-            manifest_source_matches(project, extension) || return false
+            pathof(extension) == Base.find_ext_path(pkgdir(package), name) || return false
             trigger_names = triggers isa String ? (triggers,) : triggers
-            enqueue_dependencies!(pending, project, Base.PkgId(extension), trigger_names) || return false
+            enqueue_dependencies!(pending, entries, spec, extension, trigger_names) || return false
         end
     end
     return true
 end
 
-function selected_dependency_manifest(project)
+function snapshot_sources_match(manifest, bytes, package)
+    entries = Base.get_deps(TOML.parse(String(copy(bytes))))
+    return lock(Base.require_lock) do
+        comparison_sources_match(manifest, package, entries)
+    end
+end
+
+function selected_dependency_manifest(project; package=nothing)
     path = Base.project_file_manifest_path(project)
     path === nothing && return nothing
-    return DependencyManifest(path, sha256(read(path)))
+    bytes = read(path)
+    if package !== nothing
+        loaded_from_project(project, package) || return nothing
+        snapshot_sources_match(path, bytes, package) || return nothing
+        Base.project_file_manifest_path(project) == path && read(path) == bytes || return nothing
+    end
+    return DependencyManifest(path, sha256(bytes))
 end
 
 """Archive the verified load-time dependency manifest as a standalone file."""
@@ -97,9 +143,11 @@ function copy_dependency_manifest(output_dir, loaded_project, loaded_manifest; p
     sha256(bytes) == loaded_manifest.digest ||
         error("The selected Julia manifest contents changed after loading LimenCapital. $restart")
     # Weak dependencies can activate extensions after package initialization.
-    if package !== nothing && !supplied_by_project(project, package)
+    if package !== nothing && !snapshot_sources_match(source, bytes, package)
         error("Cannot verify loaded package sources against the active Julia manifest. $restart")
     end
+    Base.project_file_manifest_path(project) == source && read(source) == bytes ||
+        error("The selected Julia manifest changed while verifying loaded package sources. $restart")
     mkpath(output_dir)
     destination = joinpath(output_dir, "dependencies.toml")
     (ispath(destination) || islink(destination)) &&

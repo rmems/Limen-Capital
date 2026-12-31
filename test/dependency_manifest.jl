@@ -1,7 +1,9 @@
 module DependencyManifestTests
 
-using Test, SHA
+using Test, SHA, TOML
 include("../src/dependency_manifest.jl")
+
+supplied_by_project(project, package) = selected_dependency_manifest(project; package) !== nothing
 
 function try_manifest_symlink(create_link, target, link)
     try
@@ -123,6 +125,17 @@ function write_probe_package(root, name, uuid, body; deps="")
     write(joinpath(src, "$name.jl"), "module $name\n$body\nend\n")
 end
 
+struct ArchiveManifestSwap
+    package::Module
+    path::String
+    replacement::String
+end
+
+function snapshot_sources_match(manifest, bytes, swap::ArchiveManifestSwap)
+    write(swap.path, swap.replacement)
+    return snapshot_sources_match(manifest, bytes, swap.package)
+end
+
 @testset "Manifest transitive package source" begin
     previous = Base.active_project(false)
     mktempdir() do dir
@@ -161,7 +174,7 @@ end
                 [[deps.GraphDirect]]
                 uuid = "$direct_uuid"
                 path = "../Direct"
-                deps = ["GraphLeaf"]
+                deps = { GraphLeaf = "$leaf_uuid" }
                 weakdeps = ["GraphExtra"]
                 [deps.GraphDirect.extensions]
                 GraphDirectExt = "GraphExtra"
@@ -194,6 +207,23 @@ end
                     active, captured; package=root)
                 @test read(snapshot) == read(manifest)
 
+                @testset "Different UUID on the same dependency edge" begin
+                    different_uuid = "ad743d10-60a5-4323-b42f-ef79b251bb33"
+                    write(manifest, replace(original, leaf_uuid => different_uuid))
+                    @test !supplied_by_project(active, root)
+                    write(manifest, replace(original, match_leaf))
+                end
+                @testset "Already loaded root with a tooling environment first" begin
+                    pushfirst!(LOAD_PATH, joinpath(dir, "previous"))
+                    try
+                        archive = copy_dependency_manifest(joinpath(dir, "tooling-first"),
+                            active, captured; package=root)
+                        @test read(archive) == read(manifest)
+                    finally
+                        popfirst!(LOAD_PATH)
+                    end
+                end
+
                 extra = try
                     pushfirst!(LOAD_PATH, joinpath(dir, "previous"))
                     Base.require(Main, :GraphExtra)
@@ -208,6 +238,14 @@ end
                 @test_throws "Cannot verify loaded package sources" copy_dependency_manifest(
                     rejected_output, active, captured; package=root)
                 @test !ispath(rejected_output)
+                @testset "Source verification is bound to the archived bytes" begin
+                    swap = ArchiveManifestSwap(root, manifest, replace(original, match_leaf, match_extra))
+                    output = joinpath(dir, "swapped")
+                    @test_throws "Cannot verify loaded package sources" copy_dependency_manifest(
+                        output, active, captured; package=swap)
+                    @test !ispath(output)
+                    write(manifest, replace(original, match_leaf))
+                end
 
                 @testset "Hard dependency mismatch only" begin
                     write(manifest, replace(original, match_extra))
@@ -217,12 +255,19 @@ end
                     write(manifest, replace(original, match_leaf))
                     @test !supplied_by_project(active, root)
                 end
-                write(manifest, replace(original, match_leaf, match_extra))
+                matching = replace(original, match_leaf, match_extra)
+                write(manifest, matching)
                 # ManifestProbe remains loaded from a separate environment.
                 @test supplied_by_project(active, root)
+                captured_matching = selected_dependency_manifest(active; package=root)
                 snapshot = copy_dependency_manifest(joinpath(dir, "matching-extension"),
-                    active, selected_dependency_manifest(active); package=root)
+                    active, captured_matching; package=root)
                 @test read(snapshot) == read(manifest)
+                swap = ArchiveManifestSwap(root, manifest, matching * "\n# changed during verification\n")
+                output = joinpath(dir, "changed-with-matching-sources")
+                @test_throws "manifest changed while verifying" copy_dependency_manifest(
+                    output, active, captured_matching; package=swap)
+                @test !ispath(output)
             end
         finally
             Base.set_active_project(previous)
