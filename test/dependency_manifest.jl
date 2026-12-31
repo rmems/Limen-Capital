@@ -174,20 +174,41 @@ end
                 """)
         end
         active = joinpath(dir, "active", "Project.toml")
+        manifest = joinpath(dirname(active), "Manifest.toml")
+        original = read(manifest, String)
+        match_leaf = "path = \"Leaf\"" => "path = \"../previous/Leaf\""
+        match_extra = "path = \"Extra\"" => "path = \"../previous/Extra\""
+        write(manifest, replace(original, match_leaf))
         try
             Base.set_active_project(joinpath(dir, "previous", "Project.toml"))
             direct = Base.require(Main, :GraphDirect)
-            extra = Base.require(Main, :GraphExtra)
             Base.set_active_project(active)
             root = Base.require(Main, :GraphRoot)
             Base.invokelatest() do
                 @test root.GraphDirect === direct
                 @test direct.GraphLeaf.MARKER == 2
-                @test Base.get_extension(direct, :GraphDirectExt).GraphExtra === extra
-                manifest = joinpath(dirname(active), "Manifest.toml")
-                original = read(manifest, String)
-                match_leaf = "path = \"Leaf\"" => "path = \"../previous/Leaf\""
-                match_extra = "path = \"Extra\"" => "path = \"../previous/Extra\""
+                @test Base.get_extension(direct, :GraphDirectExt) === nothing
+                @test supplied_by_project(active, root)
+                captured = selected_dependency_manifest(active)
+                snapshot = copy_dependency_manifest(joinpath(dir, "before-extension"),
+                    active, captured; package=root)
+                @test read(snapshot) == read(manifest)
+
+                extra = try
+                    pushfirst!(LOAD_PATH, joinpath(dir, "previous"))
+                    Base.require(Main, :GraphExtra)
+                finally
+                    popfirst!(LOAD_PATH)
+                end
+                extension = Base.get_extension(direct, :GraphDirectExt)
+                @test Base.invokelatest(getproperty, extension, :GraphExtra) === extra
+                @test dirname(dirname(pathof(extra))) == joinpath(dir, "previous", "Extra")
+                @test selected_dependency_manifest(active).digest == captured.digest
+                rejected_output = joinpath(dir, "after-extension")
+                @test_throws "Cannot verify loaded package sources" copy_dependency_manifest(
+                    rejected_output, active, captured; package=root)
+                @test !ispath(rejected_output)
+
                 @testset "Hard dependency mismatch only" begin
                     write(manifest, replace(original, match_extra))
                     @test !supplied_by_project(active, root)
@@ -199,6 +220,9 @@ end
                 write(manifest, replace(original, match_leaf, match_extra))
                 # ManifestProbe remains loaded from a separate environment.
                 @test supplied_by_project(active, root)
+                snapshot = copy_dependency_manifest(joinpath(dir, "matching-extension"),
+                    active, selected_dependency_manifest(active); package=root)
+                @test read(snapshot) == read(manifest)
             end
         finally
             Base.set_active_project(previous)

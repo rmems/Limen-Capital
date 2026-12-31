@@ -79,8 +79,11 @@ function selected_dependency_manifest(project)
 end
 
 """Archive the verified load-time dependency manifest as a standalone file."""
-function copy_dependency_manifest(output_dir, loaded_project=_loaded_project[],
-        loaded_manifest=_loaded_manifest[])
+function copy_dependency_manifest(output_dir)
+    return copy_dependency_manifest(output_dir, _loaded_project[], _loaded_manifest[]; package=LimenCapital)
+end
+
+function copy_dependency_manifest(output_dir, loaded_project, loaded_manifest; package=nothing)
     project = Base.active_project()
     project === nothing && error("No active Julia project to record dependencies for")
     restart = "Start a fresh Julia process with the intended --project before running the comparison."
@@ -93,6 +96,10 @@ function copy_dependency_manifest(output_dir, loaded_project=_loaded_project[],
     bytes = read(source)
     sha256(bytes) == loaded_manifest.digest ||
         error("The selected Julia manifest contents changed after loading LimenCapital. $restart")
+    # Weak dependencies can activate extensions after package initialization.
+    if package !== nothing && !supplied_by_project(project, package)
+        error("Cannot verify loaded package sources against the active Julia manifest. $restart")
+    end
     mkpath(output_dir)
     destination = joinpath(output_dir, "dependencies.toml")
     (ispath(destination) || islink(destination)) &&
