@@ -183,14 +183,22 @@ end
             Base.invokelatest() do
                 @test root.GraphDirect === direct
                 @test direct.GraphLeaf.MARKER == 2
-                @test !supplied_by_project(active, root)
                 @test Base.get_extension(direct, :GraphDirectExt).GraphExtra === extra
                 manifest = joinpath(dirname(active), "Manifest.toml")
-                write(manifest, replace(read(manifest, String), "path = \"Leaf\"" => "path = \"../previous/Leaf\""))
-                @test !supplied_by_project(active, root)
-                Base.set_active_project(joinpath(dir, "previous", "Project.toml"))
+                original = read(manifest, String)
+                match_leaf = "path = \"Leaf\"" => "path = \"../previous/Leaf\""
+                match_extra = "path = \"Extra\"" => "path = \"../previous/Extra\""
+                @testset "Hard dependency mismatch only" begin
+                    write(manifest, replace(original, match_extra))
+                    @test !supplied_by_project(active, root)
+                end
+                @testset "Extension trigger mismatch only" begin
+                    write(manifest, replace(original, match_leaf))
+                    @test !supplied_by_project(active, root)
+                end
+                write(manifest, replace(original, match_leaf, match_extra))
                 # ManifestProbe remains loaded from a separate environment.
-                @test supplied_by_project(Base.active_project(), root)
+                @test supplied_by_project(active, root)
             end
         finally
             Base.set_active_project(previous)
