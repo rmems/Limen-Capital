@@ -109,7 +109,7 @@ end
         try
             loaded = Base.require(Main, :ManifestProbe)
             @test dirname(pathof(loaded)) == probe
-            @test !supplied_by_project(project, loaded, (loaded,))
+            @test !supplied_by_project(project, loaded)
         finally
             popfirst!(LOAD_PATH)
             Base.set_active_project(previous)
@@ -131,15 +131,26 @@ end
         leaf_uuid = "e1839c41-09e0-4c60-8187-047e678c0170"
         write_probe_package(joinpath(dir, "Root"), "GraphRoot", root_uuid, "import GraphDirect";
             deps="GraphDirect = \"$direct_uuid\"\n")
-        write_probe_package(joinpath(dir, "Direct"), "GraphDirect", direct_uuid, "import GraphLeaf";
+        extra_uuid = "0dc0a43b-d712-4fd4-aba7-695a0df3bd02"
+        direct_root = joinpath(dir, "Direct")
+        write_probe_package(direct_root, "GraphDirect", direct_uuid, "import GraphLeaf";
             deps="GraphLeaf = \"$leaf_uuid\"\n")
+        open(joinpath(direct_root, "Project.toml"), "a") do io
+            println(io, "[weakdeps]\nGraphExtra = \"$extra_uuid\"")
+            println(io, "[extensions]\nGraphDirectExt = \"GraphExtra\"")
+        end
+        extension_dir = mkdir(joinpath(direct_root, "ext"))
+        write(joinpath(extension_dir, "GraphDirectExt.jl"),
+            "module GraphDirectExt\nimport GraphExtra\nend\n")
         for (env, marker) in (("active", 1), ("previous", 2))
             env_dir = mkdir(joinpath(dir, env))
             write_probe_package(joinpath(env_dir, "Leaf"), "GraphLeaf", leaf_uuid, "const MARKER = $marker")
+            write_probe_package(joinpath(env_dir, "Extra"), "GraphExtra", extra_uuid, "")
             write(joinpath(env_dir, "Project.toml"), """
                 [deps]
                 GraphRoot = "$root_uuid"
                 GraphDirect = "$direct_uuid"
+                GraphExtra = "$extra_uuid"
                 """)
             write(joinpath(env_dir, "Manifest.toml"), """
                 manifest_format = "2.0"
@@ -151,25 +162,35 @@ end
                 uuid = "$direct_uuid"
                 path = "../Direct"
                 deps = ["GraphLeaf"]
+                weakdeps = ["GraphExtra"]
+                [deps.GraphDirect.extensions]
+                GraphDirectExt = "GraphExtra"
                 [[deps.GraphLeaf]]
                 uuid = "$leaf_uuid"
                 path = "Leaf"
+                [[deps.GraphExtra]]
+                uuid = "$extra_uuid"
+                path = "Extra"
                 """)
         end
         active = joinpath(dir, "active", "Project.toml")
         try
             Base.set_active_project(joinpath(dir, "previous", "Project.toml"))
             direct = Base.require(Main, :GraphDirect)
+            extra = Base.require(Main, :GraphExtra)
             Base.set_active_project(active)
             root = Base.require(Main, :GraphRoot)
             Base.invokelatest() do
                 @test root.GraphDirect === direct
                 @test direct.GraphLeaf.MARKER == 2
-                @test supplied_by_project(active, root, (direct,))
-                loaded = (root, direct, direct.GraphLeaf)
-                @test !supplied_by_project(active, root, loaded)
+                @test !supplied_by_project(active, root)
+                @test Base.get_extension(direct, :GraphDirectExt).GraphExtra === extra
+                manifest = joinpath(dirname(active), "Manifest.toml")
+                write(manifest, replace(read(manifest, String), "path = \"Leaf\"" => "path = \"../previous/Leaf\""))
+                @test !supplied_by_project(active, root)
                 Base.set_active_project(joinpath(dir, "previous", "Project.toml"))
-                @test supplied_by_project(Base.active_project(), root, loaded)
+                # ManifestProbe remains loaded from a separate environment.
+                @test supplied_by_project(Base.active_project(), root)
             end
         finally
             Base.set_active_project(previous)

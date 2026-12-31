@@ -7,9 +7,11 @@ use std::{env, fs::File, io::Read, process};
 unsafe extern "system" {}
 
 fn run() -> Result<(), String> {
-    let path = env::args()
-        .nth(1)
-        .ok_or("usage: reconcile_paper <batch.json>")?;
+    let mut args = env::args_os().skip(1);
+    let path = match (args.next(), args.next()) {
+        (Some(path), None) => path,
+        _ => return Err("usage: reconcile_paper <batch.json>".into()),
+    };
     const MAX_BYTES: u64 = 8 * 1024 * 1024;
     let mut data = Vec::new();
     File::open(path)

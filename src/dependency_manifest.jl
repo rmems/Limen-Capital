@@ -3,23 +3,73 @@ struct DependencyManifest
     digest::Vector{UInt8}
 end
 
-function supplied_by_project(project, package, loaded_packages=Base.loaded_modules_array())
+function supplied_by_project(project, package)
     # Check which environment supplied the package and verify the modules
     # already in memory, including dependencies loaded through other packages.
     lock(Base.require_lock) do
         id = Base.PkgId(package)
         Base.identify_package_env(id.name) == (id, project) || return false
         Base.locate_package_env(id, project) == (pathof(package), project) || return false
-        return all(loaded_packages) do dep
-            dep_id = Base.PkgId(dep)
-            (dep === package || dep_id.uuid === nothing) && return true
-            source = Base.manifest_uuid_path(project, dep_id)
-            if source === nothing && Base.is_stdlib(dep_id)
-                source = Base.manifest_uuid_path(Sys.STDLIB, dep_id)
-            end
-            return source isa String && source == pathof(dep)
+        manifest = Base.project_file_manifest_path(project)
+        manifest === nothing && return false
+        return comparison_sources_match(project, package, Base.get_deps(Base.parsed_toml(manifest)))
+    end
+end
+
+function dependency_spec(entries, id, package)
+    for entry in get(entries, id.name, [])
+        get(entry, "uuid", nothing) == string(id.uuid) && return entry
+    end
+    # The project itself and bundled stdlibs can be absent from its manifest.
+    return Base.parsed_toml(Base.locate_project_file(pkgdir(package)))
+end
+
+dependency_names(deps::AbstractDict) = keys(deps)
+dependency_names(deps::AbstractVector) = deps
+
+function enqueue_dependencies!(pending, project, id, names)
+    for name in names
+        dependency = Base.manifest_deps_get(project, id, name)
+        if dependency === nothing && Base.is_stdlib(id)
+            dependency = Base.manifest_deps_get(Sys.STDLIB, id, name)
+        end
+        (dependency === nothing || dependency.uuid === nothing) && return false
+        loaded = Base.maybe_root_module(dependency)
+        loaded === nothing || push!(pending, loaded)
+    end
+    return true
+end
+
+function manifest_source_matches(project, package)
+    id = Base.PkgId(package)
+    source = Base.manifest_uuid_path(project, id)
+    if source === nothing && Base.is_stdlib(id)
+        source = Base.manifest_uuid_path(Sys.STDLIB, id)
+    end
+    return source isa String && source == pathof(package)
+end
+
+function comparison_sources_match(project, root, entries)
+    pending = Module[root]
+    seen = Set{Base.PkgId}()
+    while !isempty(pending)
+        package = pop!(pending)
+        id = Base.PkgId(package)
+        id in seen && continue
+        push!(seen, id)
+        (package === root || manifest_source_matches(project, package)) || return false
+        spec = dependency_spec(entries, id, package)
+        names = dependency_names(get(spec, "deps", String[]))
+        enqueue_dependencies!(pending, project, id, names) || return false
+        for (name, triggers) in get(spec, "extensions", Dict())
+            extension = Base.get_extension(package, Symbol(name))
+            extension === nothing && continue
+            manifest_source_matches(project, extension) || return false
+            trigger_names = triggers isa String ? (triggers,) : triggers
+            enqueue_dependencies!(pending, project, Base.PkgId(extension), trigger_names) || return false
         end
     end
+    return true
 end
 
 function selected_dependency_manifest(project)
