@@ -146,7 +146,7 @@ end
             deps="GraphDirect = \"$direct_uuid\"\n")
         extra_uuid = "0dc0a43b-d712-4fd4-aba7-695a0df3bd02"
         direct_root = joinpath(dir, "Direct")
-        write_probe_package(direct_root, "GraphDirect", direct_uuid, "import GraphLeaf";
+        write_probe_package(direct_root, "GraphDirect", direct_uuid, "import GraphLeaf: MARKER";
             deps="GraphLeaf = \"$leaf_uuid\"\n")
         open(joinpath(direct_root, "Project.toml"), "a") do io
             println(io, "[weakdeps]\nGraphExtra = \"$extra_uuid\"")
@@ -154,7 +154,7 @@ end
         end
         extension_dir = mkdir(joinpath(direct_root, "ext"))
         write(joinpath(extension_dir, "GraphDirectExt.jl"),
-            "module GraphDirectExt\nimport GraphExtra\nend\n")
+            "module GraphDirectExt\nimport GraphExtra as SelectedExtra\nend\n")
         for (env, marker) in (("active", 1), ("previous", 2))
             env_dir = mkdir(joinpath(dir, env))
             write_probe_package(joinpath(env_dir, "Leaf"), "GraphLeaf", leaf_uuid, "const MARKER = $marker")
@@ -199,7 +199,8 @@ end
             root = Base.require(Main, :GraphRoot)
             Base.invokelatest() do
                 @test root.GraphDirect === direct
-                @test direct.GraphLeaf.MARKER == 2
+                @test direct.MARKER == 2
+                @test !isdefined(direct, :GraphLeaf)
                 @test Base.get_extension(direct, :GraphDirectExt) === nothing
                 @test supplied_by_project(active, root)
                 captured = selected_dependency_manifest(active)
@@ -209,7 +210,26 @@ end
 
                 @testset "Different UUID on the same dependency edge" begin
                     different_uuid = "ad743d10-60a5-4323-b42f-ef79b251bb33"
-                    write(manifest, replace(original, leaf_uuid => different_uuid))
+                    tooling = mkdir(joinpath(dir, "tooling"))
+                    write_probe_package(joinpath(tooling, "Leaf"), "GraphLeaf", different_uuid, "const MARKER = 3")
+                    write(joinpath(tooling, "Project.toml"), "[deps]\nGraphLeaf = \"$different_uuid\"\n")
+                    write(joinpath(tooling, "Manifest.toml"), """
+                        manifest_format = "2.0"
+                        [[deps.GraphLeaf]]
+                        uuid = "$different_uuid"
+                        path = "Leaf"
+                        """)
+                    other_leaf = try
+                        pushfirst!(LOAD_PATH, tooling)
+                        Base.require(Main, :GraphLeaf)
+                    finally
+                        popfirst!(LOAD_PATH)
+                    end
+                    @test Base.invokelatest(getproperty, other_leaf, :MARKER) == 3
+                    @test direct.MARKER == 2
+                    @test supplied_by_project(active, root)
+                    write(manifest, replace(original, leaf_uuid => different_uuid,
+                        "path = \"Leaf\"" => "path = \"../tooling/Leaf\""))
                     @test !supplied_by_project(active, root)
                     write(manifest, replace(original, match_leaf))
                 end
@@ -231,7 +251,7 @@ end
                     popfirst!(LOAD_PATH)
                 end
                 extension = Base.get_extension(direct, :GraphDirectExt)
-                @test Base.invokelatest(getproperty, extension, :GraphExtra) === extra
+                @test Base.invokelatest(getproperty, extension, :SelectedExtra) === extra
                 @test dirname(dirname(pathof(extra))) == joinpath(dir, "previous", "Extra")
                 @test selected_dependency_manifest(active).digest == captured.digest
                 rejected_output = joinpath(dir, "after-extension")
@@ -256,6 +276,11 @@ end
                     @test !supplied_by_project(active, root)
                 end
                 matching = replace(original, match_leaf, match_extra)
+                @testset "Aliased extension import with a different UUID" begin
+                    different_uuid = "75c37c69-627f-43cb-bda1-f9c39c162db8"
+                    write(manifest, replace(matching, extra_uuid => different_uuid))
+                    @test !supplied_by_project(active, root)
+                end
                 write(manifest, matching)
                 # ManifestProbe remains loaded from a separate environment.
                 @test supplied_by_project(active, root)

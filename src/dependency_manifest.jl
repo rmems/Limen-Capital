@@ -35,27 +35,32 @@ function manifest_dependency(entries, spec, name)
     return nothing
 end
 
-function loaded_edge_matches(package, dependency)
-    name = Symbol(dependency.name)
-    if isdefined(package, name)
-        bound = Base.invokelatest(getglobal, package, name)
-        if bound isa Module && nameof(bound) === name
-            # Some packages use a bundled Base module on newer Julia versions
-            # and declare an external package as a fallback on older versions.
-            Base.moduleroot(bound) === Base && return true
-            return Base.PkgId(bound) == dependency
-        end
+function imported_package_ids(package)
+    imports = Set{Base.PkgId}()
+    self = Base.PkgId(package)
+    for name in names(package; all=true, imported=true)
+        isdefined(package, name) && !Base.isdeprecated(package, name) || continue
+        # Selective imports retain the defining module of the imported binding.
+        owner = Base.PkgId(Base.binding_module(package, name))
+        owner.uuid !== nothing && owner != self && push!(imports, owner)
+        # A module import can be aliased, so its binding name need not match
+        # the original package name. Bundled Base modules have no package UUID.
+        isconst(package, name) || continue
+        bound = getglobal(package, name)
+        bound isa Module || continue
+        id = Base.PkgId(bound)
+        id.uuid !== nothing && id != self && push!(imports, id)
     end
-    # Selective imports may have no module binding. An already loaded package
-    # with the same name and a different UUID leaves the edge ambiguous.
-    return !any(id -> id.name == dependency.name && id != dependency, keys(Base.loaded_modules))
+    return imports
 end
 
 function enqueue_dependencies!(pending, entries, spec, package, names)
+    # An extension can have activated after the caller entered its world.
+    imports = Base.invokelatest(imported_package_ids, package)
     for name in names
         dependency = manifest_dependency(entries, spec, name)
         dependency === nothing && return false
-        loaded_edge_matches(package, dependency) || return false
+        any(id -> id.name == name && id != dependency, imports) && return false
         loaded = Base.maybe_root_module(dependency)
         loaded === nothing || push!(pending, loaded)
     end
