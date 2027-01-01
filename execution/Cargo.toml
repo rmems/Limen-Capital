@@ -82,3 +82,4 @@ required-features = ["live-alpaca"]
 hyper = { version = "0.14", features = ["server", "http1", "tcp"] }
 tempfile = "3"
 serial_test = "3"
+libc = "0.2"
