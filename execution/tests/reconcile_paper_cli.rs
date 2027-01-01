@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use std::{ffi::OsStr, fs, io, path::Path, process::Command};
+use std::{fs, io, path::Path, process::Command};
 
 const BIN: &str = env!("CARGO_BIN_EXE_reconcile_paper");
 
@@ -70,7 +70,7 @@ fn only_filename_encoding_errors_skip_non_utf8_case() {
 #[cfg(unix)]
 #[test]
 fn accepts_a_non_utf8_batch_path() {
-    use std::os::unix::ffi::OsStrExt;
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(OsStr::from_bytes(b"paper-\xff.json"));
     if let Err(err) = write_batch(&path) {

@@ -1,6 +1,7 @@
 struct DependencyManifest
     path::String
     digest::Vector{UInt8}
+    project_digest::Vector{UInt8}
 end
 
 function loaded_from_project(project, package)
@@ -37,7 +38,13 @@ end
 
 function imported_package_ids(package)
     imports = Set{Base.PkgId}()
-    self = Base.PkgId(package)
+    collect_imports!(imports, Base.IdSet{Module}(), package, Base.PkgId(package))
+    return imports
+end
+
+function collect_imports!(imports, seen, package, self)
+    package in seen && return
+    push!(seen, package)
     for name in names(package; all=true, imported=true)
         isdefined(package, name) && !Base.isdeprecated(package, name) || continue
         # Selective imports retain the defining module of the imported binding.
@@ -48,10 +55,14 @@ function imported_package_ids(package)
         isconst(package, name) || continue
         bound = getglobal(package, name)
         bound isa Module || continue
-        id = Base.PkgId(bound)
-        id.uuid !== nothing && id != self && push!(imports, id)
+        # Only descend into this package's children, never an imported module.
+        if parentmodule(bound) === package
+            collect_imports!(imports, seen, bound, self)
+        else
+            id = Base.PkgId(bound)
+            id.uuid !== nothing && id != self && push!(imports, id)
+        end
     end
-    return imports
 end
 
 function enqueue_dependencies!(pending, entries, spec, package, names)
@@ -118,6 +129,7 @@ function snapshot_sources_match(manifest, bytes, package)
 end
 
 function selected_dependency_manifest(project; package=nothing)
+    project_digest = sha256(read(project))
     path = Base.project_file_manifest_path(project)
     path === nothing && return nothing
     bytes = read(path)
@@ -126,7 +138,8 @@ function selected_dependency_manifest(project; package=nothing)
         snapshot_sources_match(path, bytes, package) || return nothing
         Base.project_file_manifest_path(project) == path && read(path) == bytes || return nothing
     end
-    return DependencyManifest(path, sha256(bytes))
+    sha256(read(project)) == project_digest || return nothing
+    return DependencyManifest(path, sha256(bytes), project_digest)
 end
 
 """Archive the verified load-time dependency manifest as a standalone file."""
@@ -143,6 +156,8 @@ function copy_dependency_manifest(output_dir, loaded_project, loaded_manifest; p
     source === nothing && error("No resolved manifest for $project. Instantiate the project first. $restart")
     loaded_manifest === nothing &&
         error("Cannot verify loaded package sources against the active Julia manifest. $restart")
+    sha256(read(project)) == loaded_manifest.project_digest ||
+        error("The active Julia project contents changed after loading LimenCapital. $restart")
     source == loaded_manifest.path || error("The selected Julia manifest path changed after loading LimenCapital. $restart")
     bytes = read(source)
     sha256(bytes) == loaded_manifest.digest ||
@@ -153,6 +168,8 @@ function copy_dependency_manifest(output_dir, loaded_project, loaded_manifest; p
     end
     Base.project_file_manifest_path(project) == source && read(source) == bytes ||
         error("The selected Julia manifest changed while verifying loaded package sources. $restart")
+    sha256(read(project)) == loaded_manifest.project_digest ||
+        error("The active Julia project contents changed while verifying loaded package sources. $restart")
     mkpath(output_dir)
     destination = joinpath(output_dir, "dependencies.toml")
     (ispath(destination) || islink(destination)) &&

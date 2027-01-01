@@ -73,6 +73,10 @@ end
             write(manifest, "manifest_format = \"2.0\"\n# graph at load time\n")
             captured = selected_dependency_manifest(project)
             output = joinpath(dir, "output")
+            write(project, "[deps]\n# changed in place\n")
+            @test_throws "project contents changed" copy_dependency_manifest(output, project, captured)
+            @test !ispath(output)
+            write(project, "[deps]\n")
             write(manifest, "manifest_format = \"2.0\"\n# graph after refresh\n")
             @test_throws "manifest contents changed" copy_dependency_manifest(output, project, captured)
             @test !ispath(output)
@@ -125,13 +129,13 @@ function write_probe_package(root, name, uuid, body; deps="")
     write(joinpath(src, "$name.jl"), "module $name\n$body\nend\n")
 end
 
-struct ArchiveManifestSwap
+struct ArchiveFileSwap
     package::Module
     path::String
     replacement::String
 end
 
-function snapshot_sources_match(manifest, bytes, swap::ArchiveManifestSwap)
+function snapshot_sources_match(manifest, bytes, swap::ArchiveFileSwap)
     write(swap.path, swap.replacement)
     return snapshot_sources_match(manifest, bytes, swap.package)
 end
@@ -146,7 +150,14 @@ end
             deps="GraphDirect = \"$direct_uuid\"\n")
         extra_uuid = "0dc0a43b-d712-4fd4-aba7-695a0df3bd02"
         direct_root = joinpath(dir, "Direct")
-        write_probe_package(direct_root, "GraphDirect", direct_uuid, "import GraphLeaf: MARKER";
+        # Only a nested module owns the selective import. Its alias should
+        # not cause the same module to be traversed twice.
+        write_probe_package(direct_root, "GraphDirect", direct_uuid, """
+            module Inner
+            import GraphLeaf: MARKER
+            end
+            const Alias = Inner
+            """;
             deps="GraphLeaf = \"$leaf_uuid\"\n")
         open(joinpath(direct_root, "Project.toml"), "a") do io
             println(io, "[weakdeps]\nGraphExtra = \"$extra_uuid\"")
@@ -199,7 +210,7 @@ end
             root = Base.require(Main, :GraphRoot)
             Base.invokelatest() do
                 @test root.GraphDirect === direct
-                @test direct.MARKER == 2
+                @test direct.Inner.MARKER == 2
                 @test !isdefined(direct, :GraphLeaf)
                 @test Base.get_extension(direct, :GraphDirectExt) === nothing
                 @test supplied_by_project(active, root)
@@ -226,7 +237,7 @@ end
                         popfirst!(LOAD_PATH)
                     end
                     @test Base.invokelatest(getproperty, other_leaf, :MARKER) == 3
-                    @test direct.MARKER == 2
+                    @test direct.Inner.MARKER == 2
                     @test supplied_by_project(active, root)
                     write(manifest, replace(original, leaf_uuid => different_uuid,
                         "path = \"Leaf\"" => "path = \"../tooling/Leaf\""))
@@ -259,7 +270,7 @@ end
                     rejected_output, active, captured; package=root)
                 @test !ispath(rejected_output)
                 @testset "Source verification is bound to the archived bytes" begin
-                    swap = ArchiveManifestSwap(root, manifest, replace(original, match_leaf, match_extra))
+                    swap = ArchiveFileSwap(root, manifest, replace(original, match_leaf, match_extra))
                     output = joinpath(dir, "swapped")
                     @test_throws "Cannot verify loaded package sources" copy_dependency_manifest(
                         output, active, captured; package=swap)
@@ -288,7 +299,15 @@ end
                 snapshot = copy_dependency_manifest(joinpath(dir, "matching-extension"),
                     active, captured_matching; package=root)
                 @test read(snapshot) == read(manifest)
-                swap = ArchiveManifestSwap(root, manifest, matching * "\n# changed during verification\n")
+                project_text = read(active, String)
+                project_swap = ArchiveFileSwap(root, active, project_text * "\n# edited during verification\n")
+                project_output = joinpath(dir, "changed-project")
+                @test_throws "project contents changed while verifying" copy_dependency_manifest(
+                    project_output, active, captured_matching; package=project_swap)
+                @test !ispath(project_output)
+                write(active, project_text)
+
+                swap = ArchiveFileSwap(root, manifest, matching * "\n# changed during verification\n")
                 output = joinpath(dir, "changed-with-matching-sources")
                 @test_throws "manifest changed while verifying" copy_dependency_manifest(
                     output, active, captured_matching; package=swap)
