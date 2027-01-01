@@ -42,14 +42,33 @@ function imported_package_ids(package)
     return imports
 end
 
+function binding_chain_modules(package, name)
+    modules = Module[]
+    seen = Set{GlobalRef}()
+    partition = Base.lookup_binding_partition(Base.tls_world_age(), GlobalRef(package, name))
+    while partition isa Core.BindingPartition
+        restriction = getfield(partition, :restriction)
+        restriction isa Core.Binding || break
+        ref = getfield(restriction, :globalref)
+        ref in seen && break
+        push!(seen, ref)
+        push!(modules, ref.mod)
+        partition = Base.lookup_binding_partition(Base.tls_world_age(), ref)
+    end
+    return modules
+end
+
 function collect_imports!(imports, seen, package, self)
     package in seen && return
     push!(seen, package)
     for name in names(package; all=true, imported=true)
         isdefined(package, name) && !Base.isdeprecated(package, name) || continue
-        # Selective imports retain the defining module of the imported binding.
-        owner = Base.PkgId(Base.binding_module(package, name))
-        owner.uuid !== nothing && owner != self && push!(imports, owner)
+        # Selective imports can pass through re-exporting packages, so retain
+        # every package in the binding chain rather than only its final owner.
+        for owner_module in binding_chain_modules(package, name)
+            owner = Base.PkgId(owner_module)
+            owner.uuid !== nothing && owner != self && push!(imports, owner)
+        end
         # A module import can be aliased, so its binding name need not match
         # the original package name. Bundled Base modules have no package UUID.
         isconst(package, name) || continue
@@ -115,7 +134,8 @@ function comparison_sources_match(manifest, root, entries)
             extension === nothing && continue
             pathof(extension) == Base.find_ext_path(pkgdir(package), name) || return false
             trigger_names = triggers isa String ? (triggers,) : triggers
-            enqueue_dependencies!(pending, entries, spec, extension, trigger_names) || return false
+            extension_names = unique(vcat(collect(names), collect(trigger_names)))
+            enqueue_dependencies!(pending, entries, spec, extension, extension_names) || return false
         end
     end
     return true
@@ -129,6 +149,7 @@ function snapshot_sources_match(manifest, bytes, package)
 end
 
 function selected_dependency_manifest(project; package=nothing)
+    isfile(project) || return nothing
     project_digest = sha256(read(project))
     path = Base.project_file_manifest_path(project)
     path === nothing && return nothing

@@ -7,6 +7,8 @@ use std::{env, fs::File, io::Read, process};
 unsafe extern "system" {}
 
 fn run() -> Result<(), String> {
+    // Batch paths may contain non-UTF-8 bytes; args() would reject them.
+    // Skip argv[0] and treat the only remaining argument as an input path.
     let mut args = env::args_os().skip(1);
     let path = match (args.next(), args.next()) {
         (Some(path), None) => path,
