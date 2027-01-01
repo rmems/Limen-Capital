@@ -24,6 +24,7 @@ pub mod zmq_curve;
 
 use metabolic_ledger::{apply_ghost_fill, GhostFill, Side, METABOLIC_COST};
 pub use metabolic_ledger::{execute_buy, execute_sell, GhostWallet, MarketPrices};
+pub mod paper_reconcile;
 
 use crate::kelly::{PositionSizer, PositionSizingDecision};
 use serde::{Deserialize, Serialize};

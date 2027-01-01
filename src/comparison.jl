@@ -1,3 +1,5 @@
+include("dependency_manifest.jl")
+
 const CAMPAIGN_SEEDS = (11, 22, 33)
 const CAMPAIGN_HORIZON = 4
 const POLICY_THRESHOLD = 0.6
@@ -101,7 +103,7 @@ const CANDIDATES = ("StationaryModel", "ImbalanceRule", "RidgeClassifier",
 """Frozen, zero-search CPU comparison. All outcomes (including failures) are retained."""
 function run_comparison(output_dir; data_path=nothing)
     ispath(output_dir) && throw(ArgumentError("output directory must be new"))
-    mkpath(output_dir)
+    dependency_manifest = copy_dependency_manifest(output_dir)
     qualification = qualify_backend()
     input_path = joinpath(output_dir, "events.jsonl")
     if data_path === nothing
@@ -113,7 +115,8 @@ function run_comparison(output_dir; data_path=nothing)
     snapshots = replay!(OrderBookState(session.venue, session.instrument), session)
     frame = microstructure_features(snapshots)
     split = first(walk_forward_splits(length(frame); train_size=240, validation_size=100,
-        test_size=120, embargo=4, max_horizon=4))
+        test_size=120, embargo=4, max_horizon=4,
+        row_sequences=[row.sequence for row in frame]))
     ranges = (train=split.train, validation=split.validation, test=split.test)
     frames = Dict(k => FeatureFrame(collect(frame[r])) for (k,r) in pairs(ranges))
     # Label each range in isolation, so trailing anchors cannot reach the next split.
@@ -163,10 +166,7 @@ function run_comparison(output_dir; data_path=nothing)
     manifest["code_revision"] = readchomp(`git -C $root rev-parse HEAD`)
     manifest["source_sha256"] = Dict(p=>filehash(joinpath(root,p)) for p in
         ("Project.toml", "src/LimenCapital.jl", "src/forecast_adapter.jl",
-         "src/comparison.jl", "brain/reservoir.jl"))
-    dependency_manifest = joinpath(root, "Manifest.toml")
-    isfile(dependency_manifest) || error("instantiate first to record resolved dependencies")
-    cp(dependency_manifest, joinpath(output_dir, "dependencies.toml"))
+         "src/comparison.jl", "src/dependency_manifest.jl", "brain/reservoir.jl"))
     manifest["dependencies_sha256"] = filehash(dependency_manifest)
     writejson(joinpath(output_dir, "manifest.json"), manifest)
     outcomes = Any[]
@@ -197,6 +197,21 @@ function run_comparison(output_dir; data_path=nothing)
             isempty(reconciliation_errors(result)) || error("paper accounting did not reconcile")
             writejsonl(joinpath(dir,"decisions.jsonl"), decision_records(result))
             writejsonl(joinpath(dir,"fills.jsonl"), fill_records(result))
+            # A versioned accounting-only handoff; Julia is the sole fill and
+            # sizing authority. Rust must apply these quantities exactly once.
+            terminal = last(result.ledger)
+            handoff = [(fill_id=f.fill_id, order_id=string(f.order_id),
+                decision_id=string(f.decision_id), instrument=result.instrument,
+                side=lowercase(string(f.side)), price_ticks=f.price_ticks,
+                qty_lots=f.qty_lots, fee_subunits=f.fee_subunits,
+                decision_ts_ns=f.decision_ts_ns, event_time_ns=f.exchange_ts_ns,
+                info_sequence=f.info_sequence) for f in result.fills]
+            writejson(joinpath(dir,"ledger-input.json"), (schema_version=1,
+                instrument=result.instrument, price_scale=result.scale.price_scale,
+                qty_scale=result.scale.qty_scale, initial_cash_subunits=result.initial_cash_subunits,
+                fills=handoff, expected=(cash_subunits=terminal.cash_subunits,
+                    inventory_lots=terminal.inventory_lots, total_cost_subunits=terminal.total_cost_subunits,
+                    realized_pnl_subunits=terminal.realized_pnl_subunits, fees_subunits=terminal.fees_subunits)))
             writejsonl(joinpath(dir,"audit.jsonl"), audit_dict.(result.audit))
             writejsonl(joinpath(dir,"ledger.jsonl"), plain.(result.ledger))
             writejson(joinpath(dir,"paper.json"), (metrics=plain(result.metrics),

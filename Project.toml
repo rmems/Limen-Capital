@@ -18,7 +18,7 @@ SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
 TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 
 [sources]
-DendriteTrader = {url = "https://github.com/rmems/DendriteTrader.jl", rev = "16231a4e3898632418b6d2a764551c997f552d69"}
+DendriteTrader = {url = "https://github.com/rmems/DendriteTrader.jl", rev = "f2f460e57c8e0ef4cdd990a78f5ded0b02a524d5"}
 LiquidCortex = {url = "https://github.com/rmems/LiquidCortex.jl", rev = "2637b921ca3890086053e09f24636660a453cd34"}
 
 [compat]

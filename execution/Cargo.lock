@@ -762,6 +762,7 @@ dependencies = [
  "ed25519-dalek",
  "hyper",
  "kinetic-signals",
+ "libc",
  "metabolic-ledger",
  "neuromod 0.7.0",
  "plasticity-lab",

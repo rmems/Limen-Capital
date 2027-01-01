@@ -12,6 +12,17 @@ include("../brain/reservoir.jl")
 include("forecast_adapter.jl")
 include("comparison.jl")
 
+const _loaded_project = Ref{Union{Nothing,String}}(nothing)
+const _loaded_manifest = Ref{Union{Nothing,DependencyManifest}}(nothing)
+
+function __init__()
+    project = Base.active_project()
+    _loaded_project[] = project
+    if project !== nothing
+        _loaded_manifest[] = selected_dependency_manifest(project; package=LimenCapital)
+    end
+end
+
 export ReservoirForecast, run_comparison, qualify_backend, checkpoint_id
 
 end

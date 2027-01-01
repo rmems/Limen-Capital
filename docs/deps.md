@@ -124,7 +124,7 @@ it provides no runtime relevance routing.
 ### Root CPU research project
 
 The root `Project.toml` pins **DendriteTrader**
-`16231a4e3898632418b6d2a764551c997f552d69` (forecast/split/simulator interfaces)
+`f2f460e57c8e0ef4cdd990a78f5ded0b02a524d5` (forecast, sequence-aware splits, and simulator)
 and **LiquidCortex** `2637b921ca3890086053e09f24636660a453cd34`
 (instance-owned CPU `ReferenceLSM`). These separate research pins do not change
 the older CUDA-helm environment above. The CPU candidate still loads CUDA.jl as a
